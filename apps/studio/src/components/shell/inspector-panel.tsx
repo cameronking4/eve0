@@ -9,7 +9,17 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 
-const HARNESS = new Set(["bash", "read_file", "write_file", "grep", "glob", "list_dir"]);
+const HARNESS = new Set([
+  "bash",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "grep",
+  "glob",
+  "list_dir",
+  "web_search",
+  "web_fetch",
+]);
 
 export function InspectorPanel({
   manifest,
@@ -37,10 +47,21 @@ export function InspectorPanel({
         <div className="space-y-2">
           <Row label="Authored tools" value={authoredTools.length} />
           <Row label="Skills" value={manifest.skills.length} />
+          <Row label="Connections" value={manifest.connections.length} />
+          <Row label="Subagents" value={manifest.subagents?.length ?? 0} />
+          <Row label="Memory slots" value={manifest.memory?.length ?? 0} />
+          <Row label="Hooks" value={manifest.hooks?.length ?? 0} />
+          <Row label="Extensions" value={manifest.extensions?.length ?? 0} />
           <Row label="Channels" value={manifest.channels.length} />
           <Row label="Schedules" value={manifest.schedules.length} />
-          <Row label="Connections" value={manifest.connections.length} />
         </div>
+        {(manifest.codeMode || manifest.reasoning || manifest.zeroDataRetention) && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {manifest.codeMode && <Badge variant="secondary">Code Mode</Badge>}
+            {manifest.reasoning && <Badge variant="outline">reasoning: {manifest.reasoning}</Badge>}
+            {manifest.zeroDataRetention && <Badge variant="outline">ZDR</Badge>}
+          </div>
+        )}
       </div>
 
       {trust && !("error" in trust) && (

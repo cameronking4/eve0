@@ -6,28 +6,87 @@ import type { EveChannelInfo } from "../types.js";
 export const CHANNEL_CATALOG = [
   {
     kind: "eve",
-    label: "Eve (dev chat)",
-    description: "Local dev channel for `eve dev` and the Forge preview chat.",
+    label: "Eve (HTTP / dev chat)",
+    description: "Built-in durable HTTP/SSE channel for `eve dev`, web UI, and Forge preview.",
     docsUrl: "https://eve.dev/docs/channels/eve",
   },
   {
     kind: "slack",
     label: "Slack",
-    description: "Let users talk to your agent in Slack. Requires Vercel Connect.",
+    description: "Thread-aware Slack bot with interactive approvals, Stop button, and mentions.",
     docsUrl: "https://eve.dev/docs/channels/slack",
     cli: true,
   },
   {
     kind: "web",
-    label: "Web",
-    description: "Next.js web UI for your agent. Scaffolds a frontend channel.",
-    docsUrl: "https://eve.dev/docs/tutorial/ship-it",
+    label: "Web Chat (Next.js / TanStack)",
+    description: "Full web chat UI with `useEveAgent` and Vercel service composition.",
+    docsUrl: "https://eve.dev/docs/guides/frontend/nextjs",
+    cli: true,
+  },
+  {
+    kind: "discord",
+    label: "Discord",
+    description: "Discord bot interactions and threads via `discordChannel()`.",
+    docsUrl: "https://eve.dev/docs/channels/discord",
+    cli: true,
+  },
+  {
+    kind: "linear",
+    label: "Linear",
+    description: "Linear Agent Sessions triggered from issues and comments.",
+    docsUrl: "https://eve.dev/docs/channels/linear",
+    cli: true,
+  },
+  {
+    kind: "github",
+    label: "GitHub",
+    description: "GitHub PR reviews, issue mentions, and repository workflows.",
+    docsUrl: "https://eve.dev/docs/channels/github",
+    cli: true,
+  },
+  {
+    kind: "telegram",
+    label: "Telegram",
+    description: "Telegram chats, groups, and forum topics via `telegramChannel()`.",
+    docsUrl: "https://eve.dev/docs/channels/telegram",
+    cli: true,
+  },
+  {
+    kind: "teams",
+    label: "Microsoft Teams",
+    description: "Teams messaging and adaptive approval cards via `teamsChannel()`.",
+    docsUrl: "https://eve.dev/docs/channels/teams",
+    cli: true,
+  },
+  {
+    kind: "mcp",
+    label: "MCP Server",
+    description: "Expose this agent itself as an MCP server (`mcpChannel()`).",
+    docsUrl: "https://eve.dev/docs/channels/mcp",
+    cli: true,
+  },
+  {
+    kind: "a2a",
+    label: "A2A (Agent-to-Agent)",
+    description: "Expose an Agent Card and A2A protocol endpoint (`a2aChannel()`).",
+    docsUrl: "https://eve.dev/docs/channels/a2a",
     cli: true,
   },
 ] as const;
 
-/** Channel kinds Forge can create via `eve channels add`. Keep in sync with Eve. */
-export const EVE_CLI_CHANNEL_KINDS = ["slack", "web"] as const;
+/** Channel kinds Forge can install via `eve add channel/<kind>`. */
+export const EVE_CLI_CHANNEL_KINDS = [
+  "slack",
+  "web",
+  "discord",
+  "linear",
+  "github",
+  "telegram",
+  "teams",
+  "mcp",
+  "a2a",
+] as const;
 export type EveCliChannelKind = (typeof EVE_CLI_CHANNEL_KINDS)[number];
 
 export async function addChannelViaEveCli(
@@ -35,12 +94,15 @@ export async function addChannelViaEveCli(
   kind: EveCliChannelKind,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
+    // Eve 1.x installs channels through the unified registry installer:
+    // `eve add channel/<kind> --non-interactive --yes`.
     const { stdout, stderr, exitCode } = await runEve({
       cwd: projectRoot,
-      args: ["channels", "add", kind, "-y"],
+      args: ["add", `channel/${kind}`, "--non-interactive", "--yes"],
       maxBuffer: 10 * 1024 * 1024,
     });
-    return { ok: exitCode === 0, stdout, stderr };
+    // Exit 0 = installed & configured; exit 2 = installed, awaiting interactive secret/answer.
+    return { ok: exitCode === 0 || exitCode === 2, stdout, stderr };
   } catch (error) {
     const err = error as { stdout?: string; stderr?: string; message?: string };
     return {
@@ -52,7 +114,7 @@ export async function addChannelViaEveCli(
 }
 
 /**
- * P3/P4: the Eve channel is created by `eve init`, never by a Forge template.
+ * The Eve channel is created by `eve init`, never by a Forge template.
  * Verify it exists by asking the authoritative manifest.
  */
 export async function verifyEveChannel(

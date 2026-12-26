@@ -146,7 +146,10 @@ for (const envFile of [".env.local", ".env"]) {
 
 const program = new Command();
 
-program.name("forge").description("Forge — visual editor and scaffolder for Eve agents").version("0.1.0");
+program
+  .name("forge")
+  .description("Forge — visual editor and 2027 AI agent scaffolder for Eve 1.x")
+  .version("0.2.0");
 
 program
   .command("init")
@@ -479,9 +482,28 @@ program
     }
     const m = project.manifest;
     console.log(`Agent: ${m.name ?? "unnamed"}`);
-    console.log(`Model: ${m.model ?? "unknown"}`);
+    console.log(`Model: ${m.model ?? "google/gemini-helium (default)"}${m.reasoning ? ` (reasoning: ${m.reasoning})` : ""}`);
+    if (m.codeMode) console.log("Code Mode: enabled (agent/tools/workflow.ts)");
     console.log(`Tools (${m.tools.length}): ${m.tools.map((t) => t.name).join(", ")}`);
     console.log(`Skills (${m.skills.length}): ${m.skills.map((s) => s.id).join(", ")}`);
+    if (m.connections.length) {
+      console.log(`Connections (${m.connections.length}): ${m.connections.map((c) => c.id).join(", ")}`);
+    }
+    if (m.subagents?.length) {
+      console.log(`Subagents (${m.subagents.length}): ${m.subagents.map((s) => s.id).join(", ")}`);
+    }
+    if (m.memory?.length) {
+      console.log(`Memory (${m.memory.length}): ${m.memory.map((mem) => mem.id).join(", ")}`);
+    }
+    if (m.hooks?.length) {
+      console.log(`Hooks (${m.hooks.length}): ${m.hooks.map((h) => h.id).join(", ")}`);
+    }
+    if (m.extensions?.length) {
+      console.log(`Extensions (${m.extensions.length}): ${m.extensions.map((e) => e.id).join(", ")}`);
+    }
+    if (m.sandbox) {
+      console.log(`Sandbox: ${m.sandbox.provider ?? "default"}${m.sandbox.networkPolicy ? ` (${m.sandbox.networkPolicy})` : ""}`);
+    }
     console.log(`Channels (${m.channels.length}): ${m.channels.map((c) => c.id).join(", ")}`);
     console.log(`Schedules (${m.schedules.length}): ${m.schedules.map((s) => s.id).join(", ")}`);
     if (m.diagnostics.length) {
@@ -532,14 +554,17 @@ program
 
 // ── Phase 3: passthrough commands (forge <cmd> → eve <cmd>) ──────────────────
 // Forge resolves the project root (-p / --agent), then forwards everything else
-// verbatim to the Eve CLI with an inherited TTY (interactive link/channels/etc).
+// verbatim to the Eve CLI with an inherited TTY (interactive link/add/etc).
 const PASSTHROUGH: Record<string, string> = {
+  add: "Install an integration from the Eve registry via `eve add <item>`",
+  registry: "Search or inspect the Eve integration registry via `eve registry`",
+  set: "Configure agent settings (e.g. `forge set model google/gemini-helium`)",
   eval: "Run evals via `eve eval` (forwards extra args, e.g. --list)",
   build: "Build the agent via `eve build`",
   start: "Start the agent via `eve start`",
-  link: "Link the project to Eve Cloud via `eve link`",
-  deploy: "Deploy the agent via `eve deploy`",
-  channels: "Manage channels via `eve channels` (e.g. add slack)",
+  link: "Link the project to Vercel via `eve link`",
+  deploy: "Deploy the agent to Vercel via `eve deploy`",
+  channels: "Manage channels via `eve channels`",
 };
 
 for (const [name, description] of Object.entries(PASSTHROUGH)) {

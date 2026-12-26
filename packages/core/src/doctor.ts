@@ -32,15 +32,16 @@ const EVE_INIT_REQUIRED_PATHS = [
 
 const EVE_INIT_RECOMMENDED_PATHS = [
   ".gitignore",
-  "pnpm-workspace.yaml",
   "AGENTS.md",
 ] as const;
 
-const BASELINE_TSCONFIG = {
-  module: "NodeNext",
-  moduleResolution: "NodeNext",
-  strict: true,
-} as const;
+const ACCEPTED_TSCONFIG: Record<string, readonly unknown[]> = {
+  module: ["esnext", "ESNext", "NodeNext"],
+  moduleResolution: ["bundler", "Bundler", "NodeNext"],
+  strict: [true],
+};
+
+const BUILTIN_CHANNELS = new Set(["home"]);
 
 function add(
   findings: DoctorFinding[],
@@ -160,12 +161,12 @@ export async function runForgeDoctor(projectRoot: string): Promise<DoctorReport>
   const tsconfig = readJson(join(root, "tsconfig.json"));
   if (tsconfig) {
     const opts = (tsconfig.compilerOptions ?? {}) as Record<string, unknown>;
-    for (const [key, expected] of Object.entries(BASELINE_TSCONFIG)) {
-      if (opts[key] !== expected) {
+    for (const [key, accepted] of Object.entries(ACCEPTED_TSCONFIG)) {
+      if (!accepted.includes(opts[key])) {
         add(findings, {
           id: `tsconfig-${key}`,
           severity: "warning",
-          message: `tsconfig compilerOptions.${key} is "${String(opts[key])}" (baseline: "${expected}").`,
+          message: `tsconfig compilerOptions.${key} is "${String(opts[key])}" (expected one of: ${accepted.map(String).join(", ")}).`,
           hint: "Forge does not own tsconfig — align with `eve init` or accept intentional drift.",
         });
       }
@@ -181,13 +182,57 @@ export async function runForgeDoctor(projectRoot: string): Promise<DoctorReport>
     });
   } else {
     const installed = installedEveVersion(root);
-    if (installed && installed !== FORGE_EVE_VERSION) {
+    if (installed && installed.startsWith("0.")) {
+      add(findings, {
+        id: "eve-pre-1x",
+        severity: "warning",
+        message: `Installed eve@${installed} is pre-1.0; Forge targets eve@${FORGE_EVE_VERSION}.`,
+        hint: "Upgrade to `eve@^1.28.0` and follow https://eve.dev/docs/guides/upgrade.",
+      });
+    } else if (installed && installed !== FORGE_EVE_VERSION) {
       add(findings, {
         id: "eve-version-pin",
         severity: "info",
-        message: `Installed eve@${installed}; Forge pins eve@${FORGE_EVE_VERSION} for bootstrap.`,
-        hint: "Set FORGE_EVE_VERSION to dogfood a newer Eve, or align the project dependency.",
+        message: `Installed eve@${installed}; Forge targets eve@${FORGE_EVE_VERSION} for bootstrap.`,
+        hint: "Set FORGE_EVE_VERSION to target a specific Eve release.",
       });
+    }
+  }
+
+  // Check for removed Eve 0.x patterns in authored files.
+  const toolsDir = join(root, "agent", "tools");
+  if (existsSync(toolsDir)) {
+    try {
+      for (const file of readdirSync(toolsDir).filter((f) => f.endsWith(".ts"))) {
+        const src = readFileSync(join(toolsDir, file), "utf-8");
+        if (/\bneedsApproval\s*:/.test(src)) {
+          add(findings, {
+            id: `legacy-approval-${file}`,
+            severity: "warning",
+            message: `agent/tools/${file} uses legacy \`needsApproval\` (renamed to \`approval\` in Eve 1.x).`,
+            hint: "Replace `needsApproval:` with `approval:` from `eve/tools/approval`.",
+          });
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+  }
+
+  const agentTsPath = join(root, "agent", "agent.ts");
+  if (existsSync(agentTsPath)) {
+    try {
+      const src = readFileSync(agentTsPath, "utf-8");
+      if (src.includes("thresholdPercent")) {
+        add(findings, {
+          id: "legacy-compaction-threshold",
+          severity: "error",
+          message: "agent/agent.ts uses removed `compaction.thresholdPercent`.",
+          hint: "Rename `compaction.thresholdPercent` to `compaction.threshold`.",
+        });
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -201,7 +246,9 @@ export async function runForgeDoctor(projectRoot: string): Promise<DoctorReport>
   }
 
   const diskChannels = channelIdsFromDisk(root);
-  const infoChannelIds = [...new Set(manifest.channels.map((c) => c.id))].sort();
+  const infoChannelIds = [
+    ...new Set(manifest.channels.map((c) => c.id).filter((id) => !BUILTIN_CHANNELS.has(id))),
+  ].sort();
   const diskOnly = diskChannels.filter((id) => !infoChannelIds.includes(id));
   const infoOnly = infoChannelIds.filter((id) => !diskChannels.includes(id));
 
@@ -210,7 +257,7 @@ export async function runForgeDoctor(projectRoot: string): Promise<DoctorReport>
       id: "channels-drift",
       severity: "warning",
       message: `Channel mismatch — disk: [${diskChannels.join(", ")}], eve info: [${infoChannelIds.join(", ")}].`,
-      hint: "Run `eve info --json` and check agent/channels/*.ts; add missing channels with `eve channels add`.",
+      hint: "Run `eve info --json` and check agent/channels/*.ts; install channels with `eve add channel/<kind>`.",
     });
   } else if (diskChannels.length) {
     add(findings, {

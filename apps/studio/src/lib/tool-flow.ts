@@ -91,7 +91,7 @@ export function flowToToolSource(model: ToolFlowModel): string {
   }
 
   if (model.needsApproval) {
-    lines.push("  needsApproval: always(),");
+    lines.push("  approval: always(),");
   }
 
   const params =
@@ -121,7 +121,7 @@ export function parseToolSource(source: string, fallbackName: string): ToolFlowM
     ? JSON.parse(descMatch[1].replace(/^`|`$/g, '"').replace(/^'|'$/g, '"'))
     : fallbackName;
 
-  const needsApproval = source.includes("needsApproval");
+  const needsApproval = /\b(approval|needsApproval)\s*:/.test(source) && !/\bnever\s*\(/.test(source);
 
   const inputs: ToolFlowField[] = [];
   const fieldRe = /(\w+):\s*z\.(string|number|boolean)\(\)(?:\.describe\(([^)]+)\))?/g;

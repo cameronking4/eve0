@@ -1,49 +1,14 @@
+import { completeChat, getAiApiKey, stripCodeFences } from "@/lib/ai-complete";
 import { getProjectRoot } from "@/lib/config";
 import { loadProjectEnv } from "@forge/core";
 import { NextResponse } from "next/server";
-
-function stripCodeFences(text: string): string {
-  const trimmed = text.trim();
-  const match = trimmed.match(/^```[\w]*\n([\s\S]*?)\n```$/);
-  return match ? match[1] : trimmed;
-}
 
 async function completeEdit(
   apiKey: string,
   system: string,
   user: string,
 ): Promise<string> {
-  const useGateway = Boolean(process.env.AI_GATEWAY_API_KEY);
-  const baseUrl = useGateway
-    ? "https://ai-gateway.vercel.sh/v1"
-    : "https://api.openai.com/v1";
-
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: process.env.FORGE_EDIT_MODEL ?? "gpt-4o",
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(body || `Model request failed (${res.status})`);
-  }
-
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) throw new Error("Model returned empty content");
-  return content;
+  return completeChat(apiKey, system, user, { temperature: 0.2 });
 }
 
 export async function POST(request: Request) {
@@ -51,10 +16,10 @@ export async function POST(request: Request) {
     const projectRoot = await getProjectRoot();
     loadProjectEnv(projectRoot);
 
-    const apiKey = process.env.OPENAI_API_KEY ?? process.env.AI_GATEWAY_API_KEY;
+    const apiKey = getAiApiKey();
     if (!apiKey) {
       return NextResponse.json(
-        { error: "Set OPENAI_API_KEY or AI_GATEWAY_API_KEY in the agent project's .env.local" },
+        { error: "Set AI_GATEWAY_API_KEY or OPENAI_API_KEY in the agent project's .env.local" },
         { status: 503 },
       );
     }

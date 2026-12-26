@@ -35,9 +35,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { EVE_2027_MODELS, EVE_REASONING_LEVELS } from "@forge/core/models";
 import type {
   EveManifest,
   FileTreeNode,
+  ReasoningEffort,
   SkillData,
   StagedFileEntry,
 } from "@forge/core";
@@ -46,12 +49,7 @@ import { useStaging } from "@/context/staging-context";
 
 type Panel = StudioPanel;
 
-const MODELS = [
-  "openai/gpt-5.4-mini",
-  "openai/gpt-4o",
-  "anthropic/claude-sonnet-4.6",
-  "anthropic/claude-opus-4.8",
-];
+const MODELS = EVE_2027_MODELS.map((m) => m.id);
 
 const OVERVIEW_STATS: Array<{
   label: string;
@@ -60,7 +58,7 @@ const OVERVIEW_STATS: Array<{
 }> = [
   { label: "Tools", panel: "tools", getCount: (_, n) => n },
   { label: "Skills", panel: "skills", getCount: (m) => m.skills.length },
-  { label: "Channels", panel: "channels", getCount: (m) => m.channels.length },
+  { label: "Connections", panel: "tools", getCount: (m) => m.connections.length },
   { label: "Schedules", panel: "schedules", getCount: (m) => m.schedules.length },
 ];
 
@@ -110,6 +108,7 @@ export default function StudioPage() {
   const [instructions, setInstructions] = useState("");
   const [skills, setSkills] = useState<SkillData[]>([]);
   const [model, setModel] = useState("");
+  const [reasoning, setReasoning] = useState<ReasoningEffort>("provider-default");
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState("");
   const [publishedFileContent, setPublishedFileContent] = useState("");
@@ -133,6 +132,7 @@ export default function StudioPage() {
     setInstructions(i.instructions ?? "");
     setSkills(i.skills ?? []);
     setModel(a.model ?? m.manifest?.model ?? "");
+    setReasoning((a.reasoning ?? m.manifest?.reasoning ?? "provider-default") as ReasoningEffort);
   }, []);
 
   useEffect(() => {
@@ -158,6 +158,17 @@ export default function StudioPage() {
       body: JSON.stringify({ model: next }),
     });
     toast.success("Model updated");
+    refresh();
+  }
+
+  async function saveReasoning(next: ReasoningEffort) {
+    setReasoning(next);
+    await fetch("/api/agent", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reasoning: next }),
+    });
+    toast.success(`Reasoning set to ${next}`);
     refresh();
   }
 
@@ -257,8 +268,10 @@ export default function StudioPage() {
             <Overview
               manifest={manifest}
               model={model}
+              reasoning={reasoning}
               projectRoot={projectRoot}
               onModelChange={saveModel}
+              onReasoningChange={saveReasoning}
               onNavigate={(p) => setPanel(p as Panel)}
             />
           )}
@@ -368,18 +381,32 @@ export default function StudioPage() {
 function Overview({
   manifest,
   model,
+  reasoning,
   projectRoot,
   onModelChange,
+  onReasoningChange,
   onNavigate,
 }: {
   manifest: EveManifest;
   model: string;
+  reasoning: ReasoningEffort;
   projectRoot: string;
   onModelChange: (m: string) => void;
+  onReasoningChange: (r: ReasoningEffort) => void;
   onNavigate: (panel: StudioPanel) => void;
 }) {
   const [deploying, setDeploying] = useState(false);
-  const harness = new Set(["bash", "read_file", "write_file", "grep", "glob", "list_dir"]);
+  const harness = new Set([
+    "bash",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "grep",
+    "glob",
+    "list_dir",
+    "web_search",
+    "web_fetch",
+  ]);
   const authoredTools = manifest.tools.filter((t) => !harness.has(t.name));
 
   async function runDeploy() {
@@ -413,8 +440,25 @@ function Overview({
         <div>
           <h2 className="text-2xl font-semibold">{manifest.name ?? "Agent Overview"}</h2>
           <p className="text-sm text-muted-foreground">
-            {projectRoot || "Local Eve agent"} — edit, stage, preview in chat, then publish.
+            {projectRoot || "Local Eve 1.28 agent"} — edit, stage, preview in chat, then publish.
           </p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <Badge variant="outline">Eve 1.28+</Badge>
+            {manifest.codeMode && <Badge variant="secondary">Code Mode</Badge>}
+            {manifest.zeroDataRetention && <Badge variant="secondary">Zero Data Retention</Badge>}
+            {(manifest.subagents?.length ?? 0) > 0 && (
+              <Badge variant="secondary">{manifest.subagents?.length} subagent(s)</Badge>
+            )}
+            {(manifest.memory?.length ?? 0) > 0 && (
+              <Badge variant="secondary">{manifest.memory?.length} memory slot(s)</Badge>
+            )}
+            {(manifest.hooks?.length ?? 0) > 0 && (
+              <Badge variant="outline">{manifest.hooks?.length} hook(s)</Badge>
+            )}
+            {manifest.sandbox && (
+              <Badge variant="outline">sandbox: {manifest.sandbox.provider ?? "default"}</Badge>
+            )}
+          </div>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={copyLinkCommand}>
@@ -426,26 +470,44 @@ function Overview({
         </div>
       </div>
 
-      <div className="space-y-2">
-        <Label>Model</Label>
-        <Select value={model} onValueChange={(v) => v && onModelChange(v)}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {[model, ...MODELS.filter((m) => m !== model)].map((m) => (
-              <SelectItem key={m} value={m}>
-                {m}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-2">
+          <Label>Model (Vercel AI Gateway)</Label>
+          <Select value={model} onValueChange={(v) => v && onModelChange(v)}>
+            <SelectTrigger>
+              <SelectValue placeholder="google/gemini-helium" />
+            </SelectTrigger>
+            <SelectContent>
+              {[...(model && !MODELS.includes(model) ? [model] : []), ...MODELS].map((m) => (
+                <SelectItem key={m} value={m}>
+                  {m}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Reasoning Effort</Label>
+          <Select value={reasoning} onValueChange={(v) => v && onReasoningChange(v as ReasoningEffort)}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {EVE_REASONING_LEVELS.map((level) => (
+                <SelectItem key={level} value={level}>
+                  {level}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {OVERVIEW_STATS.map(({ label, panel, getCount }) => (
           <Card
-            key={panel}
+            key={panel + label}
             size="sm"
             className="cursor-pointer hover:bg-muted/30"
             onClick={() => onNavigate(panel)}

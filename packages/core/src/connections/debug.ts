@@ -55,17 +55,24 @@ async function loadMcpConnection(
   return connection;
 }
 
+const DEBUG_AUTH_CONTEXT = {
+  session: {
+    id: "forge-debug",
+    auth: { initiator: null, current: null },
+  },
+} as never;
+
 async function resolveHeaderRecord(
   headers: NonNullable<McpClientConnectionDefinition["headers"]>,
 ): Promise<Record<string, string>> {
   if (typeof headers === "function") {
-    return headers();
+    return headers(DEBUG_AUTH_CONTEXT);
   }
 
   const resolved: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
     if (typeof value === "function") {
-      resolved[key] = await value();
+      resolved[key] = await value(DEBUG_AUTH_CONTEXT);
     } else {
       resolved[key] = await value;
     }
@@ -82,13 +89,21 @@ async function resolveConnectionHeaders(
     Object.assign(headers, await resolveHeaderRecord(connection.headers));
   }
 
-  const auth = connection.auth as ConnectionAuth | undefined;
-  if (auth && typeof auth.getToken === "function") {
+  const rawAuth = connection.auth as ConnectionAuth | undefined;
+  const resolvedAuth =
+    typeof rawAuth === "function" ? await rawAuth(DEBUG_AUTH_CONTEXT) : rawAuth;
+
+  if (
+    resolvedAuth &&
+    typeof resolvedAuth === "object" &&
+    "getToken" in resolvedAuth &&
+    typeof resolvedAuth.getToken === "function"
+  ) {
     try {
-      const token = await auth.getToken({
+      const token = await resolvedAuth.getToken({
         principal: DEBUG_PRINCIPAL,
         connection: { url: connection.url },
-      });
+      } as never);
       if (token?.token) {
         headers.Authorization = `Bearer ${token.token}`;
       }

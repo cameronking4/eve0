@@ -10,8 +10,10 @@ export function defaultEvalTemplate(id: string, description?: string): string {
 export default defineEval({
   description: ${JSON.stringify(desc)},
   async test(t) {
-    await t.send("Hello — replace with a realistic user message");
-    t.completed();
+    const turn = await t.send("Hello — replace with a realistic user message");
+    t.succeeded();
+    t.noFailedCalls();
+    void turn.reply;
   },
 });
 `;
