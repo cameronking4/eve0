@@ -21,7 +21,7 @@ function galleryToolBody(item: ToolGalleryItem): string {
   const approvalImport = item.needsApproval
     ? `import { always } from "eve/tools/approval";\n`
     : "";
-  const approvalField = item.needsApproval ? "\n  needsApproval: always()," : "";
+  const approvalField = item.needsApproval ? "\n  approval: always()," : "";
 
   const fields =
     item.inputFields.length === 0

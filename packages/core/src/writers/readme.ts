@@ -108,9 +108,10 @@ export function generateSecurityDoc(manifest: EveManifest): string {
   lines.push(
     "## Recommendations",
     "",
-    "- Gate destructive tools with `needsApproval: always()` from `eve/tools/approval`.",
-    "- Restrict sandbox network access in `agent/sandbox/` when running untrusted code.",
-    "- Use Vercel Connect for OAuth instead of hardcoding tokens in tools.",
+    "- Gate destructive tools with `approval: always()` (or `auto()` / `once()`) from `eve/tools/approval`.",
+    "- Restrict sandbox network access with `networkPolicy: \"deny-all\"` in `agent/sandbox/sandbox.ts` when running untrusted code.",
+    "- Use `@vercel/connect/eve` (`connect()`) for per-user OAuth instead of hardcoding tokens in tools.",
+    "- Use `offloadContent()` on high-volume tools and `deferred: true` for rarely used tools to keep context lean.",
     "",
   );
 

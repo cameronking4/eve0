@@ -29,6 +29,7 @@ const nextConfig: NextConfig = {
   // API routes (especially /api/eve-proxy) don't bundle ts-morph/jiti into
   // Next's dev worker pool (which caused `spawn EBADF`).
   serverExternalPackages: ["@forge/scaffolder", "@forge/core"],
+  turbopack: {},
   webpack(config) {
     config.watchOptions = {
       ...(config.watchOptions ?? {}),

@@ -1,13 +1,20 @@
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { EveCliError, runEveJson } from "./eve-cli.js";
 import type {
   EveChannelInfo,
   EveConnectionInfo,
   EveDiagnostic,
+  EveExtensionInfo,
+  EveHookInfo,
+  EveInstrumentationInfo,
   EveManifest,
+  EveMemoryInfo,
+  EveSandboxInfo,
   EveScheduleInfo,
   EveSkillInfo,
+  EveSubagentInfo,
   EveToolInfo,
 } from "./types.js";
 
@@ -15,9 +22,11 @@ const DEFAULT_HARNESS_TOOLS = [
   "bash",
   "read_file",
   "write_file",
+  "edit_file",
   "grep",
   "glob",
-  "list_dir",
+  "web_search",
+  "web_fetch",
 ];
 
 function asArray<T>(value: unknown): T[] {
@@ -39,7 +48,7 @@ function toolNameFromPath(path: string): string {
 }
 
 function skillIdFromPath(path: string): string {
-  return basename(path).replace(/\.md$/i, "");
+  return basename(path).replace(/\.(md|ts)$/i, "");
 }
 
 function agentRelativePath(logicalPath: string): string {
@@ -66,7 +75,7 @@ function parseToolEntry(entry: unknown, agentPrefix = "agent"): EveToolInfo {
     (sourcePath ? toolNameFromPath(sourcePath) : undefined) ??
     "unknown";
 
-  const approval = raw.needsApproval ?? raw.approval;
+  const approval = raw.approval ?? raw.needsApproval;
   let approvalMode: EveToolInfo["approvalMode"] = "none";
   if (approval === true) approvalMode = "always";
   else if (typeof approval === "string") approvalMode = approval as EveToolInfo["approvalMode"];
@@ -110,20 +119,33 @@ function parseSkillEntry(entry: unknown, agentPrefix = "agent"): EveSkillInfo {
   return { id, description, sourcePath };
 }
 
-function parseChannel(raw: Record<string, unknown>): EveChannelInfo {
+function parseChannel(entry: unknown): EveChannelInfo {
+  if (typeof entry === "string") {
+    return { id: entry, sourcePath: `agent/channels/${entry}.ts` };
+  }
+  const raw = asRecord(entry) ?? {};
   const logicalPath = asString(raw.logicalPath) ?? asString(raw.sourcePath) ?? asString(raw.path);
   const sourcePath = logicalPath ? agentRelativePath(logicalPath) : undefined;
+  const id =
+    asString(raw.id) ??
+    asString(raw.name) ??
+    (sourcePath ? basename(sourcePath).replace(/\.ts$/i, "") : "unknown");
   return {
-    id:
-      asString(raw.id) ??
-      asString(raw.name) ??
-      (sourcePath ? basename(sourcePath).replace(/\.ts$/i, "") : "unknown"),
+    id,
     kind: asString(raw.kind) ?? asString(raw.type) ?? asString(raw.sourceKind),
-    sourcePath,
+    urlPath: asString(raw.urlPath),
+    sourcePath: sourcePath ?? `agent/channels/${id}.ts`,
   };
 }
 
-function parseSchedule(raw: Record<string, unknown>): EveScheduleInfo {
+function parseSchedule(entry: unknown): EveScheduleInfo {
+  if (typeof entry === "string") {
+    return {
+      id: entry,
+      sourcePath: `agent/schedules/${entry}.ts`,
+    };
+  }
+  const raw = asRecord(entry) ?? {};
   const logicalPath = asString(raw.logicalPath) ?? asString(raw.sourcePath) ?? asString(raw.path);
   const sourcePath = logicalPath ? agentRelativePath(logicalPath) : undefined;
   const definition = asRecord(raw.definition);
@@ -136,11 +158,16 @@ function parseSchedule(raw: Record<string, unknown>): EveScheduleInfo {
   return {
     id,
     cron: asString(raw.cron) ?? asString(definition?.cron),
+    timezone: asString(raw.timezone) ?? asString(definition?.timezone),
     sourcePath,
   };
 }
 
-function parseConnection(raw: Record<string, unknown>): EveConnectionInfo {
+function parseConnection(entry: unknown): EveConnectionInfo {
+  if (typeof entry === "string") {
+    return { id: entry, sourcePath: `agent/connections/${entry}.ts` };
+  }
+  const raw = asRecord(entry) ?? {};
   const logicalPath = asString(raw.logicalPath) ?? asString(raw.sourcePath) ?? asString(raw.path);
   const sourcePath = logicalPath ? agentRelativePath(logicalPath) : undefined;
   const id =
@@ -152,13 +179,28 @@ function parseConnection(raw: Record<string, unknown>): EveConnectionInfo {
 
   const definition = asRecord(raw.definition);
   const description =
-    asString(raw.description) ??
-    asString(definition?.description);
+    asString(raw.description) ?? asString(definition?.description);
 
   return {
     id,
     description,
     sourcePath,
+  };
+}
+
+function parseSubagent(entry: unknown): EveSubagentInfo {
+  if (typeof entry === "string") {
+    return { id: entry, sourcePath: `agent/subagents/${entry}/agent.ts` };
+  }
+  const raw = asRecord(entry) ?? {};
+  const id = asString(raw.name) ?? asString(raw.id) ?? "unknown";
+  const logicalPath = asString(raw.logicalPath) ?? asString(raw.sourcePath) ?? asString(raw.path);
+  return {
+    id,
+    description: asString(raw.description),
+    model: asString(raw.model),
+    sourcePath: logicalPath ? agentRelativePath(logicalPath) : `agent/subagents/${id}/agent.ts`,
+    remote: Boolean(raw.remote),
   };
 }
 
@@ -228,11 +270,17 @@ export function normalizeEveInfo(raw: Record<string, unknown>): EveManifest {
   const skills = asArray<unknown>(raw.skills ?? agent.skills).map((entry) =>
     parseSkillEntry(entry, agentPrefix),
   );
-  const channels = asArray<Record<string, unknown>>(raw.channels ?? agent.channels).map(parseChannel);
-  const schedules = asArray<Record<string, unknown>>(raw.schedules ?? agent.schedules).map(parseSchedule);
-  const connections = asArray<Record<string, unknown>>(raw.connections ?? agent.connections).map(
-    (entry) => parseConnection(entry),
-  );
+  // Deduplicate channels by id (Eve 1.28 `eve info --json` lists one entry per route)
+  const rawChannels = asArray<unknown>(raw.channels ?? agent.channels).map(parseChannel);
+  const channelsById = new Map<string, EveChannelInfo>();
+  for (const ch of rawChannels) {
+    if (!channelsById.has(ch.id)) channelsById.set(ch.id, ch);
+  }
+  const channels = [...channelsById.values()];
+
+  const schedules = asArray<unknown>(raw.schedules ?? agent.schedules).map(parseSchedule);
+  const connections = asArray<unknown>(raw.connections ?? agent.connections).map(parseConnection);
+  const subagents = asArray<unknown>(raw.subagents ?? agent.subagents).map(parseSubagent);
 
   const diagnostics = [
     ...parseDiagnosticsBlock(raw.diagnostics),
@@ -249,6 +297,10 @@ export function normalizeEveInfo(raw: Record<string, unknown>): EveManifest {
     asString(agent.name) ??
     asString(raw.agentId);
 
+  const toolInputSchemasRoot = asRecord(asRecord(raw.toolInputSchemas)?.root) as
+    | Record<string, Record<string, unknown>>
+    | undefined;
+
   return {
     name,
     model,
@@ -257,6 +309,12 @@ export function normalizeEveInfo(raw: Record<string, unknown>): EveManifest {
     channels,
     schedules,
     connections,
+    subagents,
+    memory: [],
+    hooks: [],
+    extensions: [],
+    instrumentation: [],
+    toolInputSchemas: toolInputSchemasRoot,
     diagnostics,
     raw,
   };
@@ -272,11 +330,14 @@ function normalizeDiscoveryManifest(raw: Record<string, unknown>): EveManifest {
     name: asString(raw.agentId),
     tools: asArray<unknown>(raw.tools).map((entry) => parseToolEntry(entry)),
     skills: asArray<unknown>(raw.skills).map((entry) => parseSkillEntry(entry)),
-    channels: asArray<Record<string, unknown>>(raw.channels).map(parseChannel),
-    schedules: asArray<Record<string, unknown>>(raw.schedules).map(parseSchedule),
-    connections: asArray<Record<string, unknown>>(raw.connections).map((entry) =>
-      parseConnection(entry),
-    ),
+    channels: asArray<unknown>(raw.channels).map(parseChannel),
+    schedules: asArray<unknown>(raw.schedules).map(parseSchedule),
+    connections: asArray<unknown>(raw.connections).map(parseConnection),
+    subagents: asArray<unknown>(raw.subagents).map(parseSubagent),
+    memory: [],
+    hooks: [],
+    extensions: [],
+    instrumentation: [],
     diagnostics,
     raw,
   };
@@ -299,61 +360,215 @@ export async function readCachedManifest(projectRoot: string): Promise<EveManife
   return null;
 }
 
-async function readToolDescriptionFromFile(
+async function readStringFieldFromFile(
   projectRoot: string,
   sourcePath: string,
+  field: string,
 ): Promise<string | undefined> {
   try {
     const content = await readFile(join(projectRoot, sourcePath), "utf-8");
-    const match = content.match(/description:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/);
+    const match = content.match(
+      new RegExp(`\\b${field}:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`),
+    );
     if (!match) return undefined;
-    return JSON.parse(match[1]) as string;
+    return JSON.parse(match[1].replace(/^'|'$/g, '"')) as string;
   } catch {
     return undefined;
   }
 }
 
-async function readConnectionDescriptionFromFile(
+async function readConnectionMetaFromFile(
   projectRoot: string,
   sourcePath: string,
-): Promise<string | undefined> {
+): Promise<Partial<EveConnectionInfo>> {
   try {
     const content = await readFile(join(projectRoot, sourcePath), "utf-8");
-    const match = content.match(/description:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/);
-    if (!match) return undefined;
-    return JSON.parse(match[1]) as string;
+    const protocol: "mcp" | "openapi" = content.includes("defineOpenAPIConnection")
+      ? "openapi"
+      : "mcp";
+    const descMatch = content.match(/description:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/);
+    const urlMatch = content.match(/(?:url|spec):\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/);
+    const authKind = content.includes("connect(")
+      ? "connect"
+      : content.includes("getToken")
+        ? "bearer-env"
+        : content.includes("headers:")
+          ? "header"
+          : "none";
+    const approvalMode = /\balways\s*\(/.test(content)
+      ? "always"
+      : /\bonce\s*\(/.test(content)
+        ? "once"
+        : /\bauto\s*\(/.test(content)
+          ? "auto"
+          : /\bnever\s*\(/.test(content)
+            ? "never"
+            : "none";
+
+    return {
+      protocol,
+      description: descMatch ? (JSON.parse(descMatch[1].replace(/^'|'$/g, '"')) as string) : undefined,
+      url: urlMatch ? (JSON.parse(urlMatch[1].replace(/^'|'$/g, '"')) as string) : undefined,
+      authKind,
+      approvalMode,
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-async function readConnectionUrlFromFile(
-  projectRoot: string,
-  sourcePath: string,
-): Promise<string | undefined> {
+async function discoverSubagentsFromDisk(projectRoot: string): Promise<EveSubagentInfo[]> {
+  const dir = join(projectRoot, "agent/subagents");
+  if (!existsSync(dir)) return [];
+  const subagents: EveSubagentInfo[] = [];
   try {
-    const content = await readFile(join(projectRoot, sourcePath), "utf-8");
-    const match = content.match(/url:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/);
-    if (!match) return undefined;
-    return JSON.parse(match[1]) as string;
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        const sourcePath = `agent/subagents/${entry.name}/agent.ts`;
+        if (!existsSync(join(projectRoot, sourcePath))) continue;
+        const description = await readStringFieldFromFile(projectRoot, sourcePath, "description");
+        const model = await readStringFieldFromFile(projectRoot, sourcePath, "model");
+        subagents.push({ id: entry.name, description, model, sourcePath, remote: false });
+      } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+        const id = entry.name.replace(/\.ts$/, "");
+        const sourcePath = `agent/subagents/${entry.name}`;
+        const description = await readStringFieldFromFile(projectRoot, sourcePath, "description");
+        subagents.push({ id, description, sourcePath, remote: true });
+      }
+    }
   } catch {
-    return undefined;
+    return [];
+  }
+  return subagents.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function discoverMemoryFromDisk(projectRoot: string): Promise<EveMemoryInfo[]> {
+  const results: EveMemoryInfo[] = [];
+  const singleFile = join(projectRoot, "agent/memory.ts");
+  if (existsSync(singleFile)) {
+    const sourcePath = "agent/memory.ts";
+    const raw = await readFile(singleFile, "utf-8").catch(() => "");
+    results.push({
+      id: "memory",
+      description: await readStringFieldFromFile(projectRoot, sourcePath, "description"),
+      provider: raw.includes("fileMemory") ? "fileMemory" : "custom",
+      scope: raw.includes("byPrincipal") ? "byPrincipal" : "custom",
+      sourcePath,
+    });
+    return results;
+  }
+
+  const dir = join(projectRoot, "agent/memory");
+  if (!existsSync(dir)) return [];
+  try {
+    const files = await readdir(dir);
+    for (const file of files) {
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+      const id = file.replace(/\.ts$/, "");
+      const sourcePath = `agent/memory/${file}`;
+      const raw = await readFile(join(projectRoot, sourcePath), "utf-8").catch(() => "");
+      results.push({
+        id,
+        description: await readStringFieldFromFile(projectRoot, sourcePath, "description"),
+        provider: raw.includes("fileMemory") ? "fileMemory" : "custom",
+        scope: raw.includes("byPrincipal") ? "byPrincipal" : "custom",
+        sourcePath,
+      });
+    }
+  } catch {
+    return [];
+  }
+  return results.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function discoverHooksFromDisk(projectRoot: string): Promise<EveHookInfo[]> {
+  const dir = join(projectRoot, "agent/hooks");
+  if (!existsSync(dir)) return [];
+  const results: EveHookInfo[] = [];
+  try {
+    const files = await readdir(dir);
+    for (const file of files) {
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+      const id = file.replace(/\.ts$/, "");
+      const sourcePath = `agent/hooks/${file}`;
+      const raw = await readFile(join(projectRoot, sourcePath), "utf-8").catch(() => "");
+      const events = [...raw.matchAll(/["']([a-z]+\.[a-z_]+|\*)["']\s*\(/g)].map((m) => m[1]);
+      results.push({ id, events: [...new Set(events)], sourcePath });
+    }
+  } catch {
+    return [];
+  }
+  return results.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function discoverExtensionsFromDisk(projectRoot: string): Promise<EveExtensionInfo[]> {
+  const dir = join(projectRoot, "agent/extensions");
+  if (!existsSync(dir)) return [];
+  const results: EveExtensionInfo[] = [];
+  try {
+    const files = await readdir(dir);
+    for (const file of files) {
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+      const id = file.replace(/\.ts$/, "");
+      const sourcePath = `agent/extensions/${file}`;
+      const raw = await readFile(join(projectRoot, sourcePath), "utf-8").catch(() => "");
+      const pkgMatch = raw.match(/from\s+["']([^"']+)["']/);
+      results.push({ id, packageName: pkgMatch?.[1], sourcePath });
+    }
+  } catch {
+    return [];
+  }
+  return results.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function discoverSandboxFromDisk(projectRoot: string): Promise<EveSandboxInfo | undefined> {
+  const candidates = ["agent/sandbox/sandbox.ts", "agent/sandbox.ts"];
+  for (const sourcePath of candidates) {
+    const abs = join(projectRoot, sourcePath);
+    if (!existsSync(abs)) continue;
+    const raw = await readFile(abs, "utf-8").catch(() => "");
+    const provider: EveSandboxInfo["provider"] = raw.includes("VercelSandbox")
+      ? "vercel"
+      : raw.includes("DockerSandbox")
+        ? "docker"
+        : raw.includes("JustBashSandbox")
+          ? "just-bash"
+          : raw.includes("HostSandbox")
+            ? "host"
+            : raw.includes("DefaultSandbox")
+              ? "default"
+              : "custom";
+    const netMatch = raw.match(/networkPolicy:\s*["']([^"']+)["']/);
+    return { provider, networkPolicy: netMatch?.[1], sourcePath };
+  }
+  return undefined;
+}
+
+async function discoverInstrumentationFromDisk(
+  projectRoot: string,
+): Promise<EveInstrumentationInfo[]> {
+  const dir = join(projectRoot, "agent/instrumentation");
+  if (!existsSync(dir)) return [];
+  try {
+    const files = await readdir(dir);
+    return files
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+      .map((f) => ({ id: f.replace(/\.ts$/, ""), sourcePath: `agent/instrumentation/${f}` }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+  } catch {
+    return [];
   }
 }
 
 export async function fetchEveInfo(projectRoot: string): Promise<EveManifest> {
   try {
-    // P4: `eve info --json` is the single source of truth.
     const raw = await runEveJson<Record<string, unknown>>(projectRoot, ["info"]);
     const info = normalizeEveInfo(raw);
     const discovery = await readCachedManifest(projectRoot);
-
     if (!discovery) return info;
-
-    // P6: enrich the authoritative manifest from cached discovery (description/sourcePath only).
     return mergeManifests(info, discovery);
   } catch (error) {
-    // P6: graceful degradation — fall back to cached .eve artifacts only when the CLI is unavailable.
     const cached = await readCachedManifest(projectRoot);
     if (cached) {
       return {
@@ -377,6 +592,11 @@ export async function fetchEveInfo(projectRoot: string): Promise<EveManifest> {
       channels: [],
       schedules: [],
       connections: [],
+      subagents: [],
+      memory: [],
+      hooks: [],
+      extensions: [],
+      instrumentation: [],
       diagnostics: [
         {
           severity: "warning",
@@ -433,17 +653,30 @@ export async function enrichManifestFromDisk(
   projectRoot: string,
   manifest: EveManifest,
 ): Promise<EveManifest> {
-  const { readToolApprovalFromFile } = await import("./writers/agent.js");
+  const { readAgentConfig, readToolApprovalFromFile } = await import("./writers/agent.js");
+  const { listSchedules } = await import("./writers/schedule.js");
+
+  const [agentConfig, diskSubagents, diskMemory, diskHooks, diskExtensions, diskSandbox, diskInstrumentation, diskSchedules] =
+    await Promise.all([
+      readAgentConfig(projectRoot),
+      discoverSubagentsFromDisk(projectRoot),
+      discoverMemoryFromDisk(projectRoot),
+      discoverHooksFromDisk(projectRoot),
+      discoverExtensionsFromDisk(projectRoot),
+      discoverSandboxFromDisk(projectRoot),
+      discoverInstrumentationFromDisk(projectRoot),
+      listSchedules(projectRoot),
+    ]);
 
   const enrichedTools = await Promise.all(
     manifest.tools.map(async (tool) => {
       let next = { ...tool };
       const sourcePath = next.sourcePath;
-      if (sourcePath) {
-        const approval = await readToolApprovalFromFile(join(projectRoot, sourcePath));
-        next = { ...next, ...approval };
+      if (sourcePath && existsSync(join(projectRoot, sourcePath))) {
+        const meta = await readToolApprovalFromFile(join(projectRoot, sourcePath));
+        next = { ...next, ...meta };
         if (!next.description) {
-          const description = await readToolDescriptionFromFile(projectRoot, sourcePath);
+          const description = await readStringFieldFromFile(projectRoot, sourcePath, "description");
           if (description) next = { ...next, description };
         }
       }
@@ -451,18 +684,18 @@ export async function enrichManifestFromDisk(
     }),
   );
 
+  const codeMode = enrichedTools.some((t) => t.kind === "code-mode");
+
   let enrichedConnections = await Promise.all(
     manifest.connections.map(async (conn) => {
-      let next = { ...conn };
-      if (next.sourcePath && !next.description) {
-        const description = await readConnectionDescriptionFromFile(projectRoot, next.sourcePath);
-        if (description) next = { ...next, description };
-      }
-      if (next.sourcePath && !next.url) {
-        const url = await readConnectionUrlFromFile(projectRoot, next.sourcePath);
-        if (url) next = { ...next, url };
-      }
-      return next;
+      if (!conn.sourcePath) return conn;
+      const meta = await readConnectionMetaFromFile(projectRoot, conn.sourcePath);
+      return {
+        ...conn,
+        ...meta,
+        description: conn.description ?? meta.description,
+        url: conn.url ?? meta.url,
+      };
     }),
   );
 
@@ -472,20 +705,47 @@ export async function enrichManifestFromDisk(
     enrichedConnections = await Promise.all(
       slugs.map(async (slug) => {
         const sourcePath = `agent/connections/${slug}.ts`;
-        const description = await readConnectionDescriptionFromFile(projectRoot, sourcePath);
-        const url = await readConnectionUrlFromFile(projectRoot, sourcePath);
-        return { id: slug, sourcePath, description, url };
+        const meta = await readConnectionMetaFromFile(projectRoot, sourcePath);
+        return { id: slug, sourcePath, ...meta };
       }),
     );
   }
+
+  // Merge schedules with disk metadata (cron, timezone, sourcePath)
+  const scheduleById = new Map(diskSchedules.map((s) => [s.id, s]));
+  const enrichedSchedules: EveScheduleInfo[] = manifest.schedules.length
+    ? manifest.schedules.map((s) => {
+        const disk = scheduleById.get(s.id);
+        return {
+          ...s,
+          cron: s.cron ?? disk?.cron,
+          timezone: s.timezone ?? disk?.timezone,
+          sourcePath: s.sourcePath ?? disk?.sourcePath,
+        };
+      })
+    : diskSchedules.map((s) => ({
+        id: s.id,
+        cron: s.cron,
+        timezone: s.timezone,
+        sourcePath: s.sourcePath,
+      }));
+
+  // Merge subagents with disk metadata
+  const subagentById = new Map(diskSubagents.map((s) => [s.id, s]));
+  const manifestSubagents = manifest.subagents ?? [];
+  const mergedSubagents: EveSubagentInfo[] =
+    manifestSubagents.length > 0
+      ? manifestSubagents.map((s) => ({ ...s, ...(subagentById.get(s.id) ?? {}) }))
+      : diskSubagents;
 
   const existingNames = new Set(enrichedTools.map((t) => t.name));
   const harnessTools: EveToolInfo[] = DEFAULT_HARNESS_TOOLS.filter((n) => !existingNames.has(n)).map(
     (name) => ({
       name,
       description: `Default Eve harness tool: ${name}`,
-      needsApproval: name === "bash" || name === "write_file",
-      approvalMode: name === "bash" || name === "write_file" ? "never" : "none",
+      kind: "harness",
+      needsApproval: name === "bash" || name === "write_file" || name === "edit_file",
+      approvalMode: name === "bash" || name === "write_file" || name === "edit_file" ? "never" : "none",
     }),
   );
 
@@ -498,8 +758,19 @@ export async function enrichManifestFromDisk(
 
   return {
     ...manifest,
+    model: manifest.model ?? agentConfig.model,
+    reasoning: agentConfig.reasoning,
+    codeMode,
+    zeroDataRetention: agentConfig.zeroDataRetention,
     tools: [...enrichedTools, ...harnessTools],
     connections: enrichedConnections,
+    schedules: enrichedSchedules,
+    subagents: mergedSubagents,
+    memory: diskMemory,
+    hooks: diskHooks,
+    extensions: diskExtensions,
+    sandbox: diskSandbox,
+    instrumentation: diskInstrumentation,
     diagnostics: mergedDiagnostics,
   };
 }

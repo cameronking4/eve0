@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./models": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js"
     }
   },
   "scripts": {
@@ -19,15 +23,15 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "@ai-sdk/mcp": "2.0.0-beta.66",
+    "@ai-sdk/mcp": "^2.0.122",
     "chokidar": "^4.0.3",
-    "eve": "^0.11.4",
+    "eve": "^1.28.0",
     "gray-matter": "^4.0.3",
     "jiti": "^2.7.0",
     "ts-morph": "^25.0.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.8.3"
   }
 }

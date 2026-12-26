@@ -35,9 +35,9 @@ Forge does **not** invent a parallel project format. **Eve owns the shell** (`pa
 
 ## Requirements
 
-- **Node.js 20+** (Eve recommends 24+ for production)
-- **pnpm 9+** or **npm** (Eve projects use either; Forge scaffolds via pinned `eve@0.11.4`)
-- **Model access** — `AI_GATEWAY_API_KEY` or `OPENAI_API_KEY` for NL scaffold; agent project `.env.local` for preview chat
+- **Node.js 22+** (Eve recommends 24+ for production)
+- **pnpm 9+** or **npm** (Forge targets **`eve@1.28.0`**, **AI SDK 7.1**, and **Next.js 16**)
+- **Model access** — `AI_GATEWAY_API_KEY` (recommended: Vercel AI Gateway with `google/gemini-helium`, `anthropic/claude-opus-5.5`, `anthropic/claude-sonnet-5`, `openai/gpt-6-sol`, `openai/gpt-6-luna`) or `OPENAI_API_KEY` for NL scaffold; agent project `.env.local` for preview chat
 
 ```bash
 cp .env.example .env.local
@@ -68,7 +68,7 @@ forge scaffold \
   -o ~/my-agent
 ```
 
-Opens **http://localhost:4000/scaffold** — live stepper (`eve init` → plan → content → channels → validate) → review screen → **Continue to dashboard**.
+Opens **http://localhost:4000/scaffold** — live stepper (`eve init --non-interactive` → plan → Eve 1.x content → channels → validate) → review screen → **Continue to dashboard**.
 
 Use **`--sync`** for headless/CI (no browser):
 
@@ -76,7 +76,7 @@ Use **`--sync`** for headless/CI (no browser):
 forge scaffold "…" -o ~/my-agent --sync
 ```
 
-The Stripe chargeback example works **offline** (no LLM). Other prompts need `AI_GATEWAY_API_KEY` or `OPENAI_API_KEY`.
+Curated 2027 Eve 1.28 examples (Stripe chargeback monitor, Plaid financial agent, Multi-agent Research Orchestrator) and the deterministic offline planner work **without an API key**. With `AI_GATEWAY_API_KEY` or `OPENAI_API_KEY`, Forge uses AI SDK 7 (`generateText` + `Output.object`) to design full Eve 1.28 architectures.
 
 ### Dev + Studio
 
@@ -89,9 +89,9 @@ forge dev            # or: cd forge && forge dev -p ~/my-agent
 
 | URL | Purpose |
 |-----|---------|
-| http://localhost:4000 | Studio dashboard |
+| http://localhost:4000 | Studio dashboard (2027 model catalog, reasoning effort, Eve 1.x manifest) |
 | http://localhost:4000/scaffold | Scaffold / onboarding wizard |
-| http://localhost:4000/preview | Full-screen chat |
+| http://localhost:4000/preview | Full-screen v27 `useEveAgent` chat with mid-turn steering & approvals |
 | Bottom-right chat icon | Inline preview while editing |
 
 **Onboarding:** If you run `forge dev` with no Eve agent, or a blank `eve init` shell, Studio opens the describe-your-agent flow automatically (same pipeline as `forge scaffold`).
@@ -104,11 +104,15 @@ Forge CLI (`--sync`) and Studio wizard call the **same** `runScaffoldPipeline`:
 
 ```
 1. prepare        Resolve output dir; refuse non-empty unless --force
-2. eve init       Pinned eve init (Forge never writes package.json/tsconfig)
+2. eve init       Pinned eve@1.28.0 init --non-interactive (Eve owns package.json/tsconfig)
 3. install deps   npm/pnpm fallback if init install fails
-4. plan           NL → ScaffoldPlan (example | llm | offline)
-5. apply content  instructions, tools, skills, evals, .env.example, CONNECTIONS.md
-6. channels       eve channels add slack/web (-y); non-fatal on failure
+4. plan           NL → ScaffoldPlan via AI SDK 7 Output.object (example | llm | offline)
+5. apply content  agent.ts (static or auto() routing + reasoning + compaction + ZDR),
+                  instructions, tools (defineTool + defineWorkflowTool + Code Mode workflow.ts
+                  + offloadContent + deferred + approval), connections (MCP & OpenAPI),
+                  memory slots, subagents, hooks, schedules (with timezone), sandbox,
+                  extensions, instrumentation, skills, v27 evals, .env.example, CONNECTIONS.md
+6. channels       eve add channel/<kind> --non-interactive --yes; non-fatal on failure
 7. validate       eve info --json
 8. repair         Optional LLM fix (max 1 pass)
 9. finalize       Session result + last-project hint

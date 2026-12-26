@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * bootstrap (before a project-local install exists) use `npx eve@<this>`.
  * Override with `FORGE_EVE_VERSION` to dogfood a newer Eve.
  */
-export const FORGE_EVE_VERSION = process.env.FORGE_EVE_VERSION ?? "0.11.4";
+export const FORGE_EVE_VERSION = process.env.FORGE_EVE_VERSION ?? "1.28.0";
 
 export interface RunEveOptions {
   cwd: string;

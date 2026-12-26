@@ -301,8 +301,8 @@ export function ChannelsPanel({
           })}
         </div>
         <p className="mt-3 text-xs text-muted-foreground">
-          Slack and Web run <code className="rounded bg-muted px-1">eve channels add &lt;kind&gt; -y</code>{" "}
-          under the hood. If provisioning fails, run the command in your project terminal for interactive setup.
+          Channels install via <code className="rounded bg-muted px-1">eve add channel/&lt;kind&gt; --non-interactive --yes</code>{" "}
+          under the hood. If interactive setup or secrets are needed, run the command in your project terminal.
         </p>
       </div>
     </section>

@@ -8,9 +8,10 @@ import {
   EVE_CLI_CHANNEL_KINDS,
   fetchEveInfo,
   markStep,
+  normalizeToolName,
   runEve,
   setLastForgeProject,
-  writeAgentModel,
+  slugifyIdentifier,
   writeScaffoldSession,
   writeStagedScaffoldSession,
   type EveCliChannelKind,
@@ -21,11 +22,21 @@ import {
   type ScaffoldStepRecord,
 } from "@forge/core";
 import {
+  generateAgentTs,
+  generateCodeModeFile,
   generateConnectionsMd,
   generateEnvExample,
   generateEvalsConfig,
+  generateExtensionMountFile,
+  generateHookFile,
+  generateInstrumentationFile,
+  generateMemorySlotFile,
+  generatePlanConnectionFile,
+  generateSandboxFile,
+  generateScheduleTypeScript,
   generateSkillFile,
   generateSmokeEval,
+  generateSubagentAgentTs,
   generateToolFile,
 } from "./codegen.js";
 import { createPlanFromNL, generatePlanObject, getPlannerModel } from "./llm.js";
@@ -100,7 +111,7 @@ function runCommand(
   });
 }
 
-// Forge-owned metadata that doesn't count toward "non-empty" (M-S1 allowlist).
+// Forge-owned metadata that doesn't count toward "non-empty".
 const FORGE_OWNED_ENTRIES = new Set([".forge", ".DS_Store"]);
 
 async function isDirNonEmpty(dir: string): Promise<boolean> {
@@ -154,9 +165,9 @@ async function writeContent(
 }
 
 /**
- * Write only the semantic content Forge owns (P2). Never touches `package.json`,
- * `tsconfig.json`, `.gitignore`, `pnpm-workspace.yaml`, or `agent/channels/eve.ts` —
- * those belong to `eve init` (P1).
+ * Write all semantic Eve 1.28 agent files Forge owns. Never overwrites
+ * `package.json`, `tsconfig.json`, `.gitignore`, or `agent/channels/eve.ts` —
+ * those belong to `eve init`.
  */
 export async function applyPlanContent(
   projectRoot: string,
@@ -164,8 +175,7 @@ export async function applyPlanContent(
 ): Promise<{ newFiles: string[] }> {
   const newFiles: string[] = [];
 
-  // Rewrite the model in place (ts-morph), preserving the eve init agent.ts.
-  await writeAgentModel(projectRoot, plan.model);
+  await writeContent(projectRoot, "agent/agent.ts", generateAgentTs(plan), newFiles);
 
   await writeContent(
     projectRoot,
@@ -175,11 +185,107 @@ export async function applyPlanContent(
   );
 
   for (const tool of plan.tools) {
-    await writeContent(projectRoot, `agent/tools/${tool.name}.ts`, generateToolFile(tool), newFiles);
+    const toolFileName = normalizeToolName(tool.name) || "custom_tool";
+    await writeContent(
+      projectRoot,
+      `agent/tools/${toolFileName}.ts`,
+      generateToolFile({ ...tool, name: toolFileName }),
+      newFiles,
+    );
+  }
+
+  if (plan.codeMode && !plan.tools.some((t) => normalizeToolName(t.name) === "workflow")) {
+    await writeContent(projectRoot, "agent/tools/workflow.ts", generateCodeModeFile(), newFiles);
   }
 
   for (const skill of plan.skills) {
-    await writeContent(projectRoot, `agent/skills/${skill.slug}.md`, generateSkillFile(skill), newFiles);
+    const slug = slugifyIdentifier(skill.slug, "-");
+    await writeContent(projectRoot, `agent/skills/${slug}.md`, generateSkillFile(skill), newFiles);
+  }
+
+  for (const conn of plan.connections ?? []) {
+    const slug = slugifyIdentifier(conn.slug, "-");
+    await writeContent(
+      projectRoot,
+      `agent/connections/${slug}.ts`,
+      generatePlanConnectionFile({ ...conn, slug }),
+      newFiles,
+    );
+  }
+
+  for (const mem of plan.memory ?? []) {
+    const slot = slugifyIdentifier(mem.slot, "-");
+    await writeContent(
+      projectRoot,
+      `agent/memory/${slot}.ts`,
+      generateMemorySlotFile({ ...mem, slot }),
+      newFiles,
+    );
+  }
+
+  for (const sub of plan.subagents ?? []) {
+    const slug = slugifyIdentifier(sub.name, "-");
+    if (slug === "agent") continue; // reserved for built-in root copy
+    await writeContent(
+      projectRoot,
+      `agent/subagents/${slug}/agent.ts`,
+      generateSubagentAgentTs({ ...sub, name: slug }),
+      newFiles,
+    );
+    await writeContent(
+      projectRoot,
+      `agent/subagents/${slug}/instructions.md`,
+      `${sub.instructions.trim()}\n`,
+      newFiles,
+    );
+  }
+
+  for (const hook of plan.hooks ?? []) {
+    const slug = slugifyIdentifier(hook.name, "-");
+    await writeContent(
+      projectRoot,
+      `agent/hooks/${slug}.ts`,
+      generateHookFile({ ...hook, name: slug }),
+      newFiles,
+    );
+  }
+
+  for (const sched of plan.schedules) {
+    const slug = slugifyIdentifier(sched.id, "-");
+    await writeContent(
+      projectRoot,
+      `agent/schedules/${slug}.ts`,
+      generateScheduleTypeScript(sched.cron, sched.message, sched.timezone),
+      newFiles,
+    );
+  }
+
+  for (const ext of plan.extensions ?? []) {
+    const slug = slugifyIdentifier(ext.name, "-");
+    await writeContent(
+      projectRoot,
+      `agent/extensions/${slug}.ts`,
+      generateExtensionMountFile({ ...ext, name: slug }),
+      newFiles,
+    );
+  }
+
+  if (plan.sandbox) {
+    await writeContent(
+      projectRoot,
+      "agent/sandbox/sandbox.ts",
+      generateSandboxFile(plan.sandbox),
+      newFiles,
+    );
+  }
+
+  if (plan.instrumentation) {
+    await writeContent(
+      projectRoot,
+      "agent/instrumentation/traces.ts",
+      generateInstrumentationFile(plan.instrumentation),
+      newFiles,
+    );
   }
 
   await writeContent(projectRoot, "evals/evals.config.ts", generateEvalsConfig(), newFiles);
@@ -210,7 +316,7 @@ function planChannelKinds(plan: ScaffoldPlan): EveCliChannelKind[] {
 }
 
 /**
- * The single scaffold pipeline (P8). The CLI `--sync` path and the Studio wizard
+ * The single scaffold pipeline. The CLI `--sync` path and the Studio wizard
  * both call this with their own event handler.
  */
 export async function runScaffoldPipeline(
@@ -226,12 +332,8 @@ export async function runScaffoldPipeline(
   let planSource: ScaffoldPlanSource | undefined;
   let channels: string[] = [];
   let diagnostics: string[] = [];
-  // `eve init` requires an empty dir, so stage the session in temp until it exists.
   let projectReady = false;
   const persist = async () => {
-    // Always keep the id-keyed staged copy current so the API can resolve a
-    // session by id (even across server restarts); also write the canonical
-    // copy inside the project once it exists.
     await writeStagedScaffoldSession(session);
     if (projectReady) await writeScaffoldSession(session);
   };
@@ -275,7 +377,10 @@ export async function runScaffoldPipeline(
   };
 
   try {
-    let initMode: { cwd: string; args: string[] } = { cwd: parent, args: ["init", name] };
+    let initMode: { cwd: string; args: string[] } = {
+      cwd: parent,
+      args: ["init", name, "--non-interactive"],
+    };
 
     await step("prepare", async () => {
       if (options.existingProject) {
@@ -296,8 +401,7 @@ export async function runScaffoldPipeline(
       }
       await mkdir(parent, { recursive: true });
       if (existsSync(projectRoot)) {
-        // Dir exists (possibly pre-created by -o); add an agent in place.
-        initMode = { cwd: projectRoot, args: ["init", "."] };
+        initMode = { cwd: projectRoot, args: ["init", ".", "--non-interactive"] };
       }
       return { detail: projectRoot };
     });
@@ -314,14 +418,10 @@ export async function runScaffoldPipeline(
       });
       projectReady = existsSync(join(projectRoot, "package.json"));
       if (result.exitCode !== 0) {
-        // `eve init` scaffolds files first, then installs deps. A non-zero exit
-        // with the project files present means only the dependency install
-        // failed (e.g. the local pnpm is too old for Eve's pnpm-workspace.yaml).
-        // The install_deps step recovers; only a missing project is fatal.
         if (!projectReady) {
           throw new StepFailure(
             `eve ${initMode.args.join(" ")} failed (exit ${result.exitCode})`,
-            "Check that the Eve CLI can run here (try `npx eve@latest init` manually).",
+            "Check that the Eve CLI can run here (try `npx eve@latest init --non-interactive` manually).",
           );
         }
         diagnostics.push(
@@ -333,7 +433,6 @@ export async function runScaffoldPipeline(
     });
 
     await step("install_deps", async () => {
-      // `eve init` installs automatically; only run a fallback install if eve is missing.
       if (existsSync(join(projectRoot, "node_modules", "eve"))) {
         return { status: "skipped", detail: "Installed by eve init" };
       }
@@ -341,16 +440,15 @@ export async function runScaffoldPipeline(
       log(`Installing dependencies with ${pm}…`);
       let { exitCode } = await runCommand(pm, ["install"], projectRoot, log);
       let used = pm;
-      // Fall back to npm if the preferred manager fails (commonly an old global
-      // pnpm choking on Eve's settings-only pnpm-workspace.yaml). npm ignores
-      // that file and still installs the eve runtime into node_modules.
       if (exitCode !== 0 && pm !== "npm") {
         log(`${pm} install failed (exit ${exitCode}); retrying with npm…`);
         ({ exitCode } = await runCommand("npm", ["install"], projectRoot, log));
         used = "npm";
       }
       if (exitCode !== 0) {
-        diagnostics.push(`[info] dependency install failed (exit ${exitCode}). Run it manually before forge dev.`);
+        diagnostics.push(
+          `[info] dependency install failed (exit ${exitCode}). Run it manually before forge dev.`,
+        );
         return { status: "skipped", detail: `${used} install failed` };
       }
       return { detail: `${used} install` };
@@ -379,7 +477,7 @@ export async function runScaffoldPipeline(
       const added: string[] = [];
       const failed: string[] = [];
       for (const kind of kinds) {
-        log(`Adding ${kind} channel via eve…`);
+        log(`Adding ${kind} channel via \`eve add channel/${kind}\`…`);
         const result = await addChannelViaEveCli(projectRoot, kind);
         if (result.ok) added.push(kind);
         else {
@@ -389,13 +487,15 @@ export async function runScaffoldPipeline(
       }
       if (failed.length) {
         diagnostics.push(
-          `[info] Channel(s) ${failed.join(", ")} need manual setup — see CONNECTIONS.md (e.g. \`eve channels add ${failed[0]}\`).`,
+          `[info] Channel(s) ${failed.join(", ")} need manual setup — see CONNECTIONS.md (e.g. \`eve add channel/${failed[0]}\`).`,
         );
       }
-      const detail = [added.length ? `added ${added.join(", ")}` : null, failed.length ? `manual: ${failed.join(", ")}` : null]
+      const detail = [
+        added.length ? `added ${added.join(", ")}` : null,
+        failed.length ? `manual: ${failed.join(", ")}` : null,
+      ]
         .filter(Boolean)
         .join("; ");
-      // Non-fatal even if all failed.
       return { detail: detail || "none" };
     });
 
@@ -419,7 +519,7 @@ export async function runScaffoldPipeline(
       try {
         const revised = await generatePlanObject(
           model,
-          `Fix this Eve agent plan. Previous diagnostics:\n${errors.join("\n")}\n\nOriginal request: ${session.prompt}`,
+          `Fix this Eve 1.28 agent plan. Previous diagnostics:\n${errors.join("\n")}\n\nOriginal request: ${session.prompt}`,
         );
         const applied = await applyPlanContent(projectRoot, revised);
         newFiles.push(...applied.newFiles.filter((f) => !newFiles.includes(f)));
@@ -431,8 +531,10 @@ export async function runScaffoldPipeline(
         diagnostics = manifest.diagnostics.map((d) => `[${d.severity}] ${d.message}`);
         return { detail: "revised plan applied" };
       } catch (error) {
-        // Keep the first result (R9).
-        return { status: "skipped", detail: `repair skipped: ${error instanceof Error ? error.message : String(error)}` };
+        return {
+          status: "skipped",
+          detail: `repair skipped: ${error instanceof Error ? error.message : String(error)}`,
+        };
       }
     });
 
@@ -454,7 +556,6 @@ export async function runScaffoldPipeline(
       return { detail: plan?.name };
     });
   } catch {
-    // Step already recorded the failure + emitted error; persist final state.
     session.status = "failed";
     session.completedAt = new Date().toISOString();
     await persist();

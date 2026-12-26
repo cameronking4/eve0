@@ -48,14 +48,19 @@ export async function POST(req: Request) {
       });
     }
 
-    if (body.kind === "slack" || body.kind === "web") {
+    if (
+      body.kind &&
+      ["slack", "web", "discord", "linear", "github", "telegram", "teams", "mcp", "a2a"].includes(
+        body.kind,
+      )
+    ) {
       const before = new Set(await listChannelFiles(root));
-      const result = await addChannelViaEveCli(root, body.kind);
+      const result = await addChannelViaEveCli(root, body.kind as never);
       if (!result.ok) {
         return NextResponse.json(
           {
             ok: false,
-            error: `eve channels add ${body.kind} failed. Run in terminal for interactive setup.`,
+            error: `eve add channel/${body.kind} failed. Run in terminal for interactive setup.`,
             detail: (result.stderr || result.stdout).trim(),
           },
           { status: 502 },
