@@ -74,26 +74,48 @@ export default defineAgent({
   const imports = ['import { defineAgent } from "eve";'];
   const fields: string[] = [];
 
-  if (plan.modelRouting?.strategy === "auto" && plan.modelRouting.options.length >= 2) {
+  const isDynamicAuto =
+    plan.modelRouting?.strategy === "auto" && plan.modelRouting.options.length >= 2;
+
+  const modelOptionsBlock = (() => {
+    if (!plan.zeroDataRetention && !plan.gatewayAgentTag) return undefined;
+    const moFields: string[] = [];
+    if (plan.gatewayAgentTag) moFields.push("gatewayAgentTag: true");
+    if (plan.zeroDataRetention) {
+      moFields.push("providerOptions: { gateway: { zeroDataRetention: true } }");
+    }
+    return `{ ${moFields.join(", ")} }`;
+  })();
+
+  if (isDynamicAuto && plan.modelRouting) {
     imports.push('import { auto } from "eve/models";');
     const optionLines = plan.modelRouting.options.map((opt) => {
-      if (opt.reasoning && opt.reasoning !== "provider-default") {
+      const needsObjectForm =
+        Boolean(opt.reasoning && opt.reasoning !== "provider-default") ||
+        Boolean(modelOptionsBlock);
+      if (needsObjectForm) {
         const key = normalizeToolName(opt.model.replace(/\//g, "_"));
-        return `      ${JSON.stringify(key)}: {
-        model: ${JSON.stringify(opt.model)},
-        description: ${JSON.stringify(opt.when)},
-        reasoning: ${JSON.stringify(opt.reasoning)},
-      },`;
+        const optFields = [
+          `        model: ${JSON.stringify(opt.model)},`,
+          `        description: ${JSON.stringify(opt.when)},`,
+        ];
+        if (opt.reasoning && opt.reasoning !== "provider-default") {
+          optFields.push(`        reasoning: ${JSON.stringify(opt.reasoning)},`);
+        }
+        if (modelOptionsBlock) {
+          optFields.push(`        modelOptions: ${modelOptionsBlock},`);
+        }
+        return `      ${JSON.stringify(key)}: {\n${optFields.join("\n")}\n      },`;
       }
       return `      ${JSON.stringify(opt.model)}: ${JSON.stringify(opt.when)},`;
     });
 
-    const zrdDecider = plan.zeroDataRetention
+    const deciderOpts = plan.zeroDataRetention
       ? `\n    modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } },`
       : "";
 
     fields.push(`  model: auto({
-    fallback: ${JSON.stringify(plan.modelRouting.fallback)},${zrdDecider}
+    fallback: ${JSON.stringify(plan.modelRouting.fallback)},${deciderOpts}
     options: {
 ${optionLines.join("\n")}
     },
@@ -117,7 +139,8 @@ ${optionLines.join("\n")}
     fields.push(`  compaction: {\n${compFields.join("\n")}\n  },`);
   }
 
-  if (plan.zeroDataRetention || plan.gatewayAgentTag) {
+  // Eve 1.28 forbids sibling `modelOptions` when `model` is dynamic (`auto()` / `defineDynamic()`).
+  if (!isDynamicAuto && (plan.zeroDataRetention || plan.gatewayAgentTag)) {
     const moFields: string[] = [];
     if (plan.gatewayAgentTag) {
       moFields.push("    gatewayAgentTag: true,");

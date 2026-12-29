@@ -112,20 +112,101 @@ export async function readAgentConfig(projectRoot: string): Promise<AgentConfigS
   const path = join(projectRoot, "agent/agent.ts");
   try {
     const source = await readFile(path, "utf-8");
+    const project = new Project({ useInMemoryFileSystem: true });
+    const file = project.createSourceFile("agent.ts", source, { overwrite: true });
+    const call = file
+      .getDescendantsOfKind(SyntaxKind.CallExpression)
+      .find((c) => c.getExpression().getText().includes("defineAgent"));
+    const arg = call?.getArguments()[0];
+
+    if (arg?.isKind(SyntaxKind.ObjectLiteralExpression)) {
+      const stripQuotes = (raw: string) => raw.trim().replace(/^["'`]|["'`]$/g, "");
+      const modelProp = arg.getProperty("model");
+      let dynamicModel = false;
+      let model: string | undefined;
+      if (modelProp?.isKind(SyntaxKind.PropertyAssignment)) {
+        const init = modelProp.getInitializer();
+        if (
+          init?.isKind(SyntaxKind.StringLiteral) ||
+          init?.isKind(SyntaxKind.NoSubstitutionTemplateLiteral)
+        ) {
+          model = stripQuotes(init.getText());
+        } else if (init?.isKind(SyntaxKind.CallExpression)) {
+          const callee = init.getExpression().getText();
+          if (/\b(?:auto|defineDynamic|defineModel)\b/.test(callee)) {
+            dynamicModel = true;
+            const autoArg = init.getArguments()[0];
+            if (autoArg?.isKind(SyntaxKind.ObjectLiteralExpression)) {
+              const fb = autoArg.getProperty("fallback");
+              if (fb?.isKind(SyntaxKind.PropertyAssignment)) {
+                const fbInit = fb.getInitializer();
+                if (
+                  fbInit?.isKind(SyntaxKind.StringLiteral) ||
+                  fbInit?.isKind(SyntaxKind.NoSubstitutionTemplateLiteral)
+                ) {
+                  model = stripQuotes(fbInit.getText());
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let reasoning: ReasoningEffort | undefined;
+      const reasoningProp = arg.getProperty("reasoning");
+      if (reasoningProp?.isKind(SyntaxKind.PropertyAssignment)) {
+        const val = stripQuotes(reasoningProp.getInitializer()?.getText() ?? "");
+        if (
+          val === "provider-default" ||
+          val === "none" ||
+          val === "minimal" ||
+          val === "low" ||
+          val === "medium" ||
+          val === "high" ||
+          val === "xhigh"
+        ) {
+          reasoning = val;
+        }
+      }
+
+      let compactionThreshold: number | undefined;
+      const compactionProp = arg.getProperty("compaction");
+      if (compactionProp?.isKind(SyntaxKind.PropertyAssignment)) {
+        const compInit = compactionProp.getInitializer();
+        if (compInit?.isKind(SyntaxKind.ObjectLiteralExpression)) {
+          const threshProp =
+            compInit.getProperty("threshold") ?? compInit.getProperty("thresholdPercent");
+          if (threshProp?.isKind(SyntaxKind.PropertyAssignment)) {
+            const num = Number(threshProp.getInitializer()?.getText());
+            if (Number.isFinite(num)) compactionThreshold = num;
+          }
+        }
+      }
+
+      const zeroDataRetention = /zeroDataRetention:\s*true/.test(source);
+      const gatewayAgentTag = /gatewayAgentTag:\s*true/.test(source);
+
+      return {
+        model,
+        reasoning,
+        compactionThreshold,
+        zeroDataRetention,
+        gatewayAgentTag,
+        dynamicModel,
+      };
+    }
+
     const dynamicModel = /\bmodel:\s*(?:auto|defineDynamic|defineModel)\s*\(/.test(source);
     const modelMatch = dynamicModel
       ? source.match(/fallback:\s*["'`]([^"'`]+)["'`]/)
       : source.match(/\bmodel:\s*["'`]([^"'`]+)["'`]/);
-    const reasoningMatch = source.match(
-      /\breasoning:\s*["'`](provider-default|none|minimal|low|medium|high|xhigh)["'`]/,
-    );
     const thresholdMatch = source.match(/\bthreshold:\s*(0?\.\d+|1(?:\.0)?)/);
     const zeroDataRetention = /zeroDataRetention:\s*true/.test(source);
     const gatewayAgentTag = /gatewayAgentTag:\s*true/.test(source);
 
     return {
       model: modelMatch?.[1],
-      reasoning: reasoningMatch?.[1] as ReasoningEffort | undefined,
+      reasoning: undefined,
       compactionThreshold: thresholdMatch ? Number(thresholdMatch[1]) : undefined,
       zeroDataRetention,
       gatewayAgentTag,

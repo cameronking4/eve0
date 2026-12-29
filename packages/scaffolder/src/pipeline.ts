@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -410,9 +410,27 @@ export async function runScaffoldPipeline(
       if (options.existingProject) {
         return { status: "skipped", detail: "existing project" };
       }
+      // Eve 1.28 writes a pnpm 10+ settings-only pnpm-workspace.yaml (no `packages:` key).
+      // pnpm 9 rejects that file and causes `eve init` to abort and delete the folder.
+      // When the active pnpm is <10, instruct `eve init` to use npm via npm_config_user_agent.
+      const initEnv: NodeJS.ProcessEnv = { ...process.env };
+      try {
+        const ver = execFileSync("pnpm", ["--version"], {
+          encoding: "utf-8",
+          timeout: 3000,
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        const major = Number.parseInt(ver.split(".")[0] ?? "", 10);
+        if (Number.isFinite(major) && major < 10) {
+          initEnv.npm_config_user_agent = "npm/11.0.0";
+        }
+      } catch {
+        // pnpm not installed — Eve will choose npm automatically
+      }
       const result = await runEve({
         cwd: initMode.cwd,
         args: initMode.args,
+        env: initEnv,
         timeoutMs: 300_000,
         onLine: log,
       });

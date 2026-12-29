@@ -1,4 +1,5 @@
 import { createJiti } from "jiti";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 export interface ToolDebugResult {
@@ -67,8 +68,15 @@ export async function readToolInputFields(
   projectRoot: string,
   toolRelPath: string,
 ): Promise<ToolInputField[]> {
-  const tool = await loadProjectTool(projectRoot, toolRelPath);
-  return extractToolInputFields(tool);
+  if (!existsSync(join(projectRoot, toolRelPath))) {
+    return [];
+  }
+  try {
+    const tool = await loadProjectTool(projectRoot, toolRelPath);
+    return extractToolInputFields(tool);
+  } catch {
+    return [];
+  }
 }
 
 export async function debugProjectTool(

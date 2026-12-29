@@ -679,6 +679,13 @@ export async function enrichManifestFromDisk(
           const description = await readStringFieldFromFile(projectRoot, sourcePath, "description");
           if (description) next = { ...next, description };
         }
+      } else if (sourcePath) {
+        next = {
+          ...next,
+          sourcePath: undefined,
+          kind: next.kind ?? "harness",
+          description: next.description ?? `Default Eve harness tool: ${next.name}`,
+        };
       }
       return next;
     }),

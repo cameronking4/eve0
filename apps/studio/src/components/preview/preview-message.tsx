@@ -38,7 +38,7 @@ import type {
   Interaction,
 } from "eve/react";
 import { CheckIcon, XIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export type InputResponse = Answer;
 
@@ -179,12 +179,19 @@ function EveToolCallView({
     part.kind !== "tool"
       ? `${part.label || part.name} (${part.kind})`
       : part.label || part.name;
-  const defaultOpen =
+  const shouldAutoOpen =
     part.state === "approval" ||
     part.state === "blocked" ||
     part.state === "completed" ||
     part.state === "failed" ||
     (isStreaming && (part.state === "streaming" || part.state === "running"));
+  const [open, setOpen] = useState(shouldAutoOpen);
+
+  useEffect(() => {
+    if (shouldAutoOpen) {
+      setOpen(true);
+    }
+  }, [shouldAutoOpen]);
 
   const inputValue = part.state === "streaming" ? part.inputText : part.input;
   const output = formatToolOutput(part);
@@ -193,7 +200,7 @@ function EveToolCallView({
 
   return (
     <div className="w-full space-y-3">
-      <Tool defaultOpen={defaultOpen}>
+      <Tool open={open} onOpenChange={setOpen}>
         <ToolHeader
           state={uiState}
           title={title}

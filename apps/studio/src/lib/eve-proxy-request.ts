@@ -76,11 +76,16 @@ export async function handleEveProxyRequest(request: Request): Promise<Response>
   const headers = new Headers(request.headers);
   headers.delete("host");
   headers.delete("connection");
+  headers.delete("keep-alive");
+  if (isStreamPath(pathSegments)) {
+    headers.delete("accept-encoding");
+  }
 
   const init: RequestInit & { duplex?: "half" } = {
     method: request.method,
     headers,
     redirect: "manual",
+    signal: request.signal,
   };
 
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -97,6 +102,12 @@ export async function handleEveProxyRequest(request: Request): Promise<Response>
     }
     const responseHeaders = new Headers(response.headers);
     responseHeaders.delete("transfer-encoding");
+    responseHeaders.delete("connection");
+    responseHeaders.delete("keep-alive");
+    if (isStreamPath(pathSegments)) {
+      responseHeaders.set("cache-control", "no-store, no-transform");
+      responseHeaders.set("x-accel-buffering", "no");
+    }
 
     return new Response(response.body, {
       status: response.status,
